@@ -20,6 +20,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,6 +58,8 @@ class SecureAccounts(context:android.content.Context) {
         val a=JSONArray(prefs.getString("accounts","[]")?:"[]")
         return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { PellaAccount(it.optString("id"),it.optString("name"),it.optString("key")) } }.filter { it.apiKey.isNotBlank() }
     }
+    fun hasAcceptedTerms():Boolean = prefs.getBoolean("terms_accepted",false)
+    fun acceptTerms() { prefs.edit().putBoolean("terms_accepted",true).apply() }
     fun save(items:List<PellaAccount>) {
         val a=JSONArray()
         items.forEach { a.put(JSONObject().put("id",it.id).put("name",it.name).put("key",it.apiKey)) }
@@ -112,7 +116,8 @@ class MainActivity:ComponentActivity() {
 fun PellaDevApp(store:SecureAccounts) {
     var accounts by remember { mutableStateOf(store.load()) }
     var activeId by remember { mutableStateOf(accounts.firstOrNull()?.id.orEmpty()) }
-    var accepted by remember { mutableStateOf(false) }
+    var accepted by remember { mutableStateOf(store.hasAcceptedTerms()) }
+    var showTerms by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf("Home") }
     var tools by remember { mutableStateOf<List<McpTool>>(emptyList()) }
     var output by remember { mutableStateOf("Connect a Pella account to load servers and tools.") }
@@ -130,7 +135,7 @@ fun PellaDevApp(store:SecureAccounts) {
 
     MaterialTheme(colorScheme=darkColorScheme(primary=Accent,background=Bg,surface=Surface,onSurface=MainText)) {
         Surface(Modifier.fillMaxSize(),color=Bg) {
-            if(!accepted) WelcomeScreen { accepted=true }
+            if(!accepted) { if(showTerms) TermsScreen(onAgree={store.acceptTerms();accepted=true},onBack={showTerms=false}) else WelcomeScreen { showTerms=true } }
             else Column(Modifier.fillMaxSize()) {
                 TopBar(active?.name ?: "No account",onAccount={switchDialog=true})
                 AnimatedContent(page,modifier=Modifier.weight(1f),transitionSpec={fadeIn() togetherWith fadeOut()},label="screen") { current ->
@@ -139,7 +144,7 @@ fun PellaDevApp(store:SecureAccounts) {
                             if(client==null){output="Add an account first.";return@ServersScreen}
                             scope.launch { loading=true;try{output=client.run("list_servers",JSONObject());status="Connected · MCP ready"}catch(e:Exception){output=e.message?:"Request failed";status="Connection error"};loading=false }
                         },tools=tools,onTool={selectedTool=it})
-                        "Editor" -> ToolsScreen(tools,output,onTool={selectedTool=it})
+                        "Editor" -> EditorScreen(client,tools,output,onTool={selectedTool=it})
                         "Settings" -> SettingsScreen(accounts,activeId,status,onAdd={addDialog=true},onConnect={
                             if(active==null){addDialog=true;return@SettingsScreen}
                             scope.launch { loading=true;try{tools=PellaMcpClient(active.apiKey).discover();status="Connected · ${tools.size} tools";output="Connected. Discovered ${tools.size} Pella MCP tools."}catch(e:Exception){status="Connection error";output=e.message?:"Connection failed"};loading=false }
@@ -195,6 +200,33 @@ fun WelcomeScreen(onContinue:()->Unit){
         }
     }
 }
+
+@Composable
+fun TermsScreen(onAgree:()->Unit,onBack:()->Unit) {
+    Column(Modifier.fillMaxSize().padding(24.dp),verticalArrangement=Arrangement.SpaceBetween) {
+        Column {
+            Text("Terms & Services",fontSize=25.sp,fontWeight=FontWeight.Bold,color=MainText)
+            Spacer(Modifier.height(12.dp))
+            Text("Before connecting Pella",fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=Blue)
+            Spacer(Modifier.height(8.dp))
+            Text("Pella Dev is an independent client for managing resources through Pella's official MCP service. You remain responsible for the servers and files you manage.",fontSize=12.sp,color=Muted,lineHeight=19.sp)
+            Spacer(Modifier.height(12.dp))
+            Text("Account access",fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=MainText)
+            Text("Only connect accounts you own or are authorized to manage. Review permissions before creating an API key. Use least-privilege keys and revoke them if exposed.",fontSize=12.sp,color=Muted,lineHeight=19.sp)
+            Spacer(Modifier.height(12.dp))
+            Text("Files and deployments",fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=MainText)
+            Text("File changes and deployments can affect live services. Review changes before saving or deploying. Back up important files before risky edits. Pella may limit actions based on your account permissions.",fontSize=12.sp,color=Muted,lineHeight=19.sp)
+            Spacer(Modifier.height(12.dp))
+            Text("Privacy",fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=MainText)
+            Text("Your API key is stored in encrypted local app storage and sent to the official Pella MCP endpoint to authenticate requests. Do not share your key or screenshots containing it.",fontSize=12.sp,color=Muted,lineHeight=19.sp)
+        }
+        Column {
+            Button(onClick=onAgree,modifier=Modifier.fillMaxWidth().height(52.dp),shape=RoundedCornerShape(15.dp)){Text("I agree & continue")}
+            TextButton(onClick=onBack,modifier=Modifier.align(Alignment.CenterHorizontally)){Text("Go back")}
+        }
+    }
+}
+
 @Composable
 fun HomeScreen(account:String,status:String,count:Int,output:String,onServers:()->Unit,onConnect:()->Unit){
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(19.dp),verticalArrangement=Arrangement.spacedBy(13.dp)){
@@ -217,6 +249,58 @@ fun ServersScreen(output:String,status:String,loading:Boolean,onRefresh:()->Unit
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){tools.filter{it.name in listOf("get_server","create_server","deploy_server","stop_server","list_files")}.take(4).forEach{AssistChip(onClick={onTool(it)},label={Text(it.name,fontSize=8.sp)})}}
     }
 }
+
+@Composable
+fun EditorScreen(client:PellaMcpClient?,tools:List<McpTool>,output:String,onTool:(McpTool)->Unit) {
+    var serverId by remember { mutableStateOf("") }
+    var filePath by remember { mutableStateOf("main.py") }
+    var source by remember { mutableStateOf("") }
+    var response by remember { mutableStateOf(output) }
+    var busy by remember { mutableStateOf(false) }
+    val scope=rememberCoroutineScope()
+    fun execute(name:String,args:JSONObject,onResult:(String)->Unit={}) {
+        if(client==null || serverId.isBlank()) { response="Connect Pella and enter a server ID first."; return }
+        scope.launch {
+            busy=true
+            try { val result=client.run(name,args);response=result;onResult(result) }
+            catch(e:Exception) { response=e.message ?: "Request failed" }
+            busy=false
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(15.dp)) {
+        Text("File workspace",fontSize=22.sp,fontWeight=FontWeight.Bold,color=MainText)
+        Text("Browse, read and edit files on a Pella server.",fontSize=10.sp,color=Muted)
+        Spacer(Modifier.height(9.dp))
+        OutlinedTextField(value=serverId,onValueChange={serverId=it},modifier=Modifier.fillMaxWidth(),label={Text("Pella server ID")},singleLine=true)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            OutlinedTextField(value=filePath,onValueChange={filePath=it},modifier=Modifier.weight(1f),label={Text("File path")},singleLine=true)
+            Spacer(Modifier.width(6.dp))
+            Button(onClick={execute("list_files",JSONObject().put("server_id",serverId))},enabled=!busy){Text("Files",fontSize=10.sp)}
+        }
+        Spacer(Modifier.height(7.dp))
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick={execute("read_file",JSONObject().put("server_id",serverId).put("path",filePath)){raw->
+                source=try { JSONObject(raw).optString("content",raw) } catch(_:Exception) { raw }
+            }},enabled=!busy){Text("Open")}
+            Button(onClick={execute("write_files",JSONObject().put("server_id",serverId).put("files",JSONArray().put(JSONObject().put("path",filePath).put("content",source))))},enabled=!busy){Text("Save")}
+            OutlinedButton(onClick={execute("deploy_server",JSONObject().put("server_id",serverId))},enabled=!busy){Text("Deploy")}
+        }
+        Spacer(Modifier.height(7.dp))
+        OutlinedTextField(value=source,onValueChange={source=it},modifier=Modifier.fillMaxWidth().weight(1f),label={Text("Code editor · plain text")},textStyle=TextStyle(fontFamily=FontFamily.Monospace,fontSize=11.sp,color=MainText),minLines=8)
+        Spacer(Modifier.height(6.dp))
+        Text(if(busy)"Working…" else "Last result",fontSize=10.sp,fontWeight=FontWeight.SemiBold,color=Blue)
+        Surface(color=Surface,shape=RoundedCornerShape(10.dp),modifier=Modifier.fillMaxWidth().heightIn(max=78.dp)){Text(response.take(800),Modifier.padding(8.dp),fontSize=9.sp,color=Muted,lineHeight=13.sp)}
+        if(tools.isNotEmpty()) {
+            Spacer(Modifier.height(5.dp))
+            Text("Advanced MCP tools",fontSize=10.sp,color=MainText,fontWeight=FontWeight.SemiBold)
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                tools.filter{it.name !in listOf("list_files","read_file","write_files","deploy_server")}.take(3).forEach { AssistChip(onClick={onTool(it)},label={Text(it.name,fontSize=8.sp)}) }
+            }
+        }
+    }
+}
+
 @Composable
 fun ToolsScreen(tools:List<McpTool>,output:String,onTool:(McpTool)->Unit){
     Column(Modifier.fillMaxSize().padding(17.dp)){Text("Developer tools",fontSize=23.sp,fontWeight=FontWeight.Bold,color=MainText);Text("${tools.size} tools discovered from Pella MCP",fontSize=10.sp,color=Muted);Spacer(Modifier.height(8.dp))
